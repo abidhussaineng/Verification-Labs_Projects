@@ -1,0 +1,36 @@
+# Xcelium / Cadence generated files
+xrun.log
+xrun.history
+xmsim.log
+xmsim.history
+*.key
+
+# Simulation databases / waveforms
+*.shm/
+*.trn
+*.dsn
+*.vcd
+*.fsdb
+
+# Common simulator generated files
+INCA_libs/
+xcelium.d/
+*.sim/
+*.wdb
+
+# Vivado generated files
+.cache/
+.hw/
+.ip_user_files/
+.sim/
+.xsim/
+*.jou
+*.str
+*.runs/
+*.gen/
+*.srcs/
+
+# Temporary/editor files
+*~
+*.swp
+.DS_Store

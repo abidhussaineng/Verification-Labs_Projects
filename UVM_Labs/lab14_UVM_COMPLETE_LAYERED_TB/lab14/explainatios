@@ -1,0 +1,163 @@
+
+
+/////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+/////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+=======================================================================================
+How type_id::create() and new() Work Together
+
+When you call:
+
+item = fifo_item::type_id::create("item");
+
+
+
+Here is the step-by-step sequence of what happens inside UVM:
+
+[Your Testbench]  calls  fifo_item::type_id::create("item")
+       │
+       ▼
+[UVM Factory]     1. Intercepts the call.
+                  2. Checks if 'fifo_item' has been overridden (for example, with a bug-fix subclass).
+                  3. If no override exists, it calls:  new("item")  under the hood.
+       │
+       ▼
+
+[fifo_item::new]  Receives the string parameter  name = "item".
+                  Overrides the default argument "fifo_item".
+
+
+       │
+       ▼
+[super.new]       Calls super.new("item") to register "item" into uvm_object's internal string lookup table.
+
+
+function new(string name = "fifo_item");
+  super.new(name);
+endfunction
+
+
+
+/////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+/////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+========================================================================================
+
+SEQUENCE                        SEQUENCER                         DRIVER
+          │                                │                               │
+ 1. create("req")                          │                               │
+          │                                │                               │
+ 2. start_item(req) ─────────────────────> │                               │
+    (Sequence PAUSES here)                 │                               │
+                                           │ <── 3. get_next_item(req) ─── │
+                                           │     (Driver asks for item)    │
+                                           │                               │
+ 4. Grants permission ───────────────────> │                               │
+    (Sequence UNBLOCKS)                    │                               │
+          │                                │                               │
+ 5. req.randomize()                        │                               │
+    (Late Randomization)                   │                               │
+          │                                │                               │
+ 6. finish_item(req) ────────────────────> │ ─── 7. Delivers item ───────> │
+    (Sequence PAUSES again)                │                               │ 8. Drives DUT pins
+                                           │                               │ 9. item_done()
+                                           │ <──────────────────────────── │
+10. Handshake complete ──────────────────> │                               │
+    (Sequence UNBLOCKS for next loop)      │                               │
+
+
+/////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+/////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+========================================================================================
+
+
+
+ +---------------+        vif        +------------------+        ap.write()        +--------------------+
+|   DUT Pins    | -------------> |   fifo_monitor   | ----------------------> |    Scoreboard /    |
+| (wr, rd, data)|  (Passive Read) | (creates item)   |  (Broadcasts to Env)   | Coverage Collector |
++---------------+                   +------------------+                          +--------------------+
+
+
+
+
+/////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+/////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+========================================================================================
+
+//          Overall Architecture & Data Flow
+
+========================================================================================
+                                     FIFO_TEST
+                                         |  (Starts Sequence)
+                                         v
+==================================== FIFO_ENV ==========================================
+                                         |
+     +------------------------------ FIFO_AGENT -------------------------------+
+     |                                                                         |
+     |   [ Active Path ]                                                       |
+     |   +--------------+      TLM      +-------------+                        |
+     |   |  Sequencer   | ------------> |   Driver    |                        |
+     |   +--------------+               +------+------+                        |
+     |                                         |                               |
+     |                                   Drives Pins (wr_en, data, etc.)       |
+     |                                         |                               |
+     |   [ Passive Path ]                      v                               |
+     |   +--------------+  Samples Pins  +-----------+                         |
+     |   |   Monitor    | <------------- |  fifo_if  | <===> [ FIFO DUT ]      |
+     |   +------+-------+ (wr_en, data)  +-----------+                         |
+     |          |                                                              |
+     +----------|--------------------------------------------------------------+
+                |
+                | Broadcasts transaction via ap (Analysis Port)
+                v
+      +-------------------+
+      | Scoreboard / Coverage
+      +-------------------+
+
+
+/////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+/////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+========================================================================================
+
+
+      The Key Difference: Initiator vs. Provider
+
++-------------------+                                  +-------------------+
+|    fifo_driver    |                                  |  fifo_sequencer   |
+| (Initiator/Client)|                                  | (Provider/Server) |
+|                   |   drv.seq_item_port.connect()    |                   |
+|   seq_item_port   | ===============================> |  seq_item_export  |
+|     (PORT)        |                                  |     (EXPORT)      |
++-------------------+                                  +-------------------+
+  Calls: get_next_item()                                Provides: fifo_item
+
+
+
+
+  uvm_config_db #(virtual fifo_if) :: set ( null , "*" , "vif" , vif );
+\___________/   \_____________/    \__/   \__/   \___/   \___/   \_/
+      1                2            3      4       5       6      7
+
+/////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+/////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+========================================================================================
+                              uvm_config_db
+                              
+ Why do we need it?
+In SystemVerilog, there is a fundamental boundary:
+
+    Modules/Interfaces exist statically in hardware hierarchy when simulation starts.
+
+    UVM Classes (driver, monitor) are created dynamically in software memory during build_phase.
+
+Because classes cannot directly reach out and read static interface pins in module scopes, uvm_config_db acts as the bridge:
+
+[ top.sv (Static Module) ]  ==== set() ====>  [ uvm_config_db ]  ==== get() ====>  [ fifo_driver / monitor (Dynamic Classes) ]
+
+1. uvm_config_db
+
+The built-in UVM database class used to pass configuration parameters, virtual interfaces, and settings across different hierarchy levels.
+2. #(virtual fifo_if) (Data Type Parameter)
+
+Tells the database what type of data is being stored. Both the set() call in top.sv and the get() call in your components must match this exact type.
+3. ::set (Static Method)
+
+The method that deposits an item into the database. (Conversely, components use ::get to retrieve it).
